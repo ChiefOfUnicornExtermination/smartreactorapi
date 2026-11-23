@@ -13,8 +13,11 @@ function generateClaimCode() {
 
 // POST /devices/register  — called by firmware on boot
 router.post('/register', async (req, res) => {
-  const { device_id, name } = req.body;
+  const { device_id, name, device_type = 'penlightwaver' } = req.body;
   if (!device_id) return res.status(400).json({ error: 'device_id is required' });
+  if (!['penlightwaver', 'crackerpopper'].includes(device_type)) {
+    return res.status(400).json({ error: 'device_type must be penlightwaver or crackerpopper' });
+  }
   const db = req.app.locals.db;
   try {
     const conn = await db.getConnection();
@@ -31,7 +34,7 @@ router.post('/register', async (req, res) => {
     const claim_code = generateClaimCode();
     await conn.query(
       'INSERT INTO devices (id, user_id, name, type, claim_code) VALUES (?, NULL, ?, ?, ?)',
-      [device_id, name || device_id, 'penlightwaver', claim_code]
+      [device_id, name || device_id, device_type, claim_code]
     );
     conn.release();
     console.log(`[REGISTER] New device: ${device_id} (claim: ${claim_code})`);

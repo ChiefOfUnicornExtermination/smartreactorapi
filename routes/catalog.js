@@ -59,6 +59,58 @@ const PRODUCT_CATALOG = {
         features: ['WiFi 연결 제어', '7가지 RGB 색상', '밝기 조절', '모터 속도 조절', '타이머 웨이브 모드']
       }
     }
+  },
+  crackerpopper: {
+    id: 'crackerpopper',
+    type: 'motor-device',
+    capabilities: {
+      motorSpeedPercent: { minimum: 1, maximum: 100, default: 100 },
+      maximumRunDurationSeconds: 3600
+    },
+    localized: {
+      en: {
+        name: 'Crackerpopper',
+        summary: 'A WiFi-connected device with a remotely controlled motor mechanism.',
+        description: 'Crackerpopper provides remote start and stop control for its motor mechanism through the device dashboard or API.',
+        features: ['WiFi-connected control', 'Remote motor start and stop', 'Adjustable motor speed', 'Timed motor operation']
+      },
+      ja: {
+        name: 'Crackerpopper',
+        summary: 'モーター機構を遠隔操作できるWiFi接続デバイスです。',
+        description: 'Crackerpopperは、デバイスのダッシュボードまたはAPIからモーター機構を遠隔で起動・停止できます。',
+        features: ['WiFi接続による操作', 'モーターの遠隔起動・停止', 'モーター速度調整', '時間指定モーター動作']
+      },
+      es: {
+        name: 'Crackerpopper',
+        summary: 'Un dispositivo conectado por WiFi con un mecanismo motorizado controlable a distancia.',
+        description: 'Crackerpopper permite iniciar y detener a distancia su mecanismo motorizado desde el panel del dispositivo o la API.',
+        features: ['Control por WiFi', 'Inicio y parada remotos del motor', 'Velocidad de motor ajustable', 'Funcionamiento temporizado del motor']
+      },
+      fr: {
+        name: 'Crackerpopper',
+        summary: 'Un appareil connecté au WiFi doté d’un mécanisme motorisé contrôlable à distance.',
+        description: 'Crackerpopper permet de démarrer et d’arrêter à distance son mécanisme motorisé depuis le tableau de bord ou l’API.',
+        features: ['Contrôle par WiFi', 'Démarrage et arrêt à distance du moteur', 'Vitesse de moteur réglable', 'Fonctionnement temporisé du moteur']
+      },
+      de: {
+        name: 'Crackerpopper',
+        summary: 'Ein WLAN-fähiges Gerät mit einem fernsteuerbaren Motor-Mechanismus.',
+        description: 'Crackerpopper ermöglicht das ferngesteuerte Starten und Stoppen seines Motor-Mechanismus über das Geräte-Dashboard oder die API.',
+        features: ['WLAN-Steuerung', 'Motor per Fernzugriff starten und stoppen', 'Einstellbare Motorgeschwindigkeit', 'Zeitgesteuerter Motorbetrieb']
+      },
+      'zh-TW': {
+        name: 'Crackerpopper',
+        summary: '配備可遠端控制馬達機構的 WiFi 連線裝置。',
+        description: 'Crackerpopper 可透過裝置儀表板或 API 遠端啟動與停止馬達機構。',
+        features: ['WiFi 連線控制', '遠端啟動與停止馬達', '可調整馬達速度', '定時馬達運作']
+      },
+      ko: {
+        name: 'Crackerpopper',
+        summary: '원격으로 제어할 수 있는 모터 장치가 포함된 WiFi 연결 기기입니다.',
+        description: 'Crackerpopper는 기기 대시보드 또는 API에서 모터 장치를 원격으로 시작하고 중지할 수 있습니다.',
+        features: ['WiFi 연결 제어', '모터 원격 시작 및 중지', '모터 속도 조절', '타이머 모터 작동']
+      }
+    }
   }
 };
 
@@ -98,7 +150,7 @@ router.get('/', (req, res) => {
   });
 });
 
-// GET /catalog/penlightwaver?lang=ja
+// GET /catalog/:productId?lang=ja
 router.get('/:productId', (req, res) => {
   const product = PRODUCT_CATALOG[req.params.productId];
   if (!product) return res.status(404).json({ error: 'Product not found' });
