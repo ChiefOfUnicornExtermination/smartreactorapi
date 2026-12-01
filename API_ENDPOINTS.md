@@ -327,9 +327,6 @@ Response: {
 
 ## Store
 
-For frontend integration and the proposed (not yet implemented) shipping
-and checkout flow, see `STOREFRONT_FRONTEND_GUIDE.md`.
-
 ### GET /store/products
 
 List products (public). Use `?lang=fr` or the first `Accept-Language` value;
@@ -384,16 +381,182 @@ country or cart changes.
 Missing prices, insufficient stock, duplicate products, and mixed currencies
 are rejected. Prices and stock can change after the quote.
 
+### POST /store/shipping-quotes
+
+Get shipping options for a destination address (auth required). Returns available
+shipping methods and costs based on the cart and destination country.
+
+**Request:**
+```json
+{
+  "items": [
+    { "product_id": 1, "quantity": 2 }
+  ],
+  "shipping_address": {
+    "name": "John Doe",
+    "address_line1": "123 Main Street",
+    "address_line2": null,
+    "city": "Paris",
+    "region": null,
+    "postal_code": "75001",
+    "country": "FR"
+  }
+}
+```
+
+**Response (200):**
+```json
+{
+  "shipping_quote_id": "sq_a1b2c3d4",
+  "expires_at": "2027-01-02T00:15:00.000Z",
+  "currency": "EUR",
+  "subtotal_minor": 6400,
+  "shipping_options": [
+    {
+      "id": "so_e5f6g7h8",
+      "label": "Standard Shipping",
+      "shipping_minor": 500,
+      "estimated_delivery_min_days": 3,
+      "estimated_delivery_max_days": 5
+    },
+    {
+      "id": "so_i9j0k1l2",
+      "label": "Express Shipping",
+      "shipping_minor": 1200,
+      "estimated_delivery_min_days": 1,
+      "estimated_delivery_max_days": 2
+    }
+  ]
+}
+```
+
+The quote expires in 15 minutes. Address must include all required fields:
+name, address_line1, city, postal_code, country. The API validates address
+fields and returns detailed field-level errors if validation fails.
+
+**Error responses:**
+- 400: Invalid address fields (includes `fields` with errors)
+- 400: Insufficient stock (code: `stock_unavailable`)
+- 400: Product pricing error (code: `product_pricing_error`)
+- 400: Mixed currencies (code: `mixed_currencies`)
+- 401: Authentication required
+
+### POST /store/shipping-quotes/:shipping_quote_id/select
+
+Select a shipping option to proceed to checkout (auth required). Calculates
+final total including tax based on the destination country.
+
+**Request:**
+```json
+{ "shipping_option_id": "so_e5f6g7h8" }
+```
+
+**Response (200):**
+```json
+{
+  "checkout_quote_id": "cq_m3n4o5p6",
+  "expires_at": "2027-01-02T00:10:00.000Z",
+  "currency": "EUR",
+  "subtotal_minor": 6400,
+  "shipping_minor": 500,
+  "tax_minor": 1380,
+  "total_minor": 8280
+}
+```
+
+The quote expires in 10 minutes. This is the final amount the customer will pay.
+Only use this quote ID and amount for payment. If the cart, address, or
+shipping method changes, discard this quote and request a new one.
+
+**Error responses:**
+- 400: Quote expired (code: `quote_expired`)
+- 400: Shipping option does not belong to this quote
+- 403: Not authorized (quote belongs to different user)
+- 404: Quote not found
+- 500: Database error
+
 ### POST /store/payment-intent
 
-Disabled (auth required): returns 503. Client-supplied amounts are no longer
-accepted. Payment must not be re-enabled until shipping and any applicable tax
-are calculated and the server binds and verifies the cart, customer, shipping
-country, currency and total against the payment.
+Create a Stripe payment intent for a checkout quote (auth required). The
+server verifies the quote and creates a payment for the calculated total.
+
+**Request:**
+```json
+{ "checkout_quote_id": "cq_m3n4o5p6" }
+```
+
+**Headers:**
+- `Authorization: Bearer <token>` (required)
+- `Idempotency-Key: <key>` (optional, recommended for idempotency)
+
+**Response (200):**
+```json
+{
+  "clientSecret": "pi_example_secret_12345...",
+  "intentId": "pi_example",
+  "currency": "eur",
+  "amount_minor": 8280
+}
+```
+
+Pass the `clientSecret` to Stripe's frontend SDK to confirm the payment.
+The amount and currency are verified against the checkout quote server-side.
+
+**Error responses:**
+- 400: Quote expired (code: `quote_expired`)
+- 403: Not authorized
+- 404: Quote not found
+- 500: Stripe API error
+- 503: Stripe not configured
 
 ### POST /store/orders
 
-Disabled (auth required): returns 503 until the checkout flow is implemented.
+Create an order after payment is confirmed (auth required). Verifies payment
+status with Stripe and creates order records.
+
+**Request:**
+```json
+{
+  "checkout_quote_id": "cq_m3n4o5p6",
+  "payment_intent_id": "pi_example",
+  "customer": {
+    "name": "John Doe",
+    "email": "john@example.com"
+  }
+}
+```
+
+**Response (201):**
+```json
+{
+  "status": "success",
+  "order_id": "ABCDEF12"
+}
+```
+
+The order ID can be used to track the order. Stock is decremented immediately.
+If the same payment intent is submitted again, the existing order is returned
+(idempotent).
+
+**Server-side verification:**
+- Quote ownership and expiration
+- Payment intent succeeds with Stripe
+- Payment amount matches quote total
+- Payment currency matches quote currency
+- Stock availability for all items
+
+**Error responses:**
+- 400: Quote expired (code: `quote_expired`)
+- 400: Insufficient stock (code: `stock_unavailable`)
+- 400: Invalid payment intent (code: `invalid_payment_intent`)
+- 400: Payment not completed (code: `payment_not_succeeded`)
+- 400: Amount mismatch (code: `amount_mismatch`)
+- 400: Currency mismatch (code: `currency_mismatch`)
+- 403: Not authorized
+- 404: Quote not found
+- 409: Order already exists (returns existing order_id)
+- 500: Database or Stripe error
+- 503: Stripe not configured
 
 ---
 

@@ -1,6 +1,21 @@
 const express = require('express');
 const { authMiddleware } = require('../middleware/auth');
 const { getProducts, requestCountry, requestLanguage } = require('../services/store-products');
+const {
+  generateQuoteId,
+  validateShippingAddress,
+  getShippingOptionsForRoute,
+  getWarehouseForCountry,
+  calculateTax,
+  getQuoteExpiresAt,
+  getCheckoutQuoteExpiresAt,
+  isQuoteExpired
+} = require('../services/shipping');
+
+let stripe;
+if (process.env.STRIPE_SECRET_KEY) {
+  stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+}
 
 const router = express.Router();
 
@@ -78,12 +93,549 @@ router.post('/quote', authMiddleware, async (req, res) => {
   }
 });
 
-// Checkout must stay disabled until shipping and tax can be calculated and verified.
-function checkoutUnavailable(req, res) {
-  return res.status(503).json({ error: 'Checkout is unavailable until shipping and tax are implemented' });
-}
+// Checkout endpoints: shipping quotes and payment
+router.post('/shipping-quotes', authMiddleware, async (req, res) => {
+  const { items, shipping_address } = req.body || {};
+  const userId = req.user.user_id;
 
-router.post('/payment-intent', authMiddleware, checkoutUnavailable);
-router.post('/orders', authMiddleware, checkoutUnavailable);
+  // Validate inputs
+  if (!Array.isArray(items) || !items.length || items.length > 100) {
+    return res.status(400).json({ error: 'items must be a non-empty array' });
+  }
+  if (items.some(item => !item || !Number.isSafeInteger(item.product_id) || item.product_id <= 0 ||
+      !Number.isSafeInteger(item.quantity) || item.quantity <= 0 || item.quantity > 10000)) {
+    return res.status(400).json({ error: 'Each item must have positive product_id and quantity' });
+  }
+  if (new Set(items.map(item => item.product_id)).size !== items.length) {
+    return res.status(400).json({ error: 'Duplicate product IDs in cart' });
+  }
+
+  const addressValidation = validateShippingAddress(shipping_address);
+  if (!addressValidation.valid) {
+    return res.status(400).json({ error: 'Invalid shipping address', fields: addressValidation.errors });
+  }
+
+  const country = requestCountry(shipping_address.country);
+  if (!country) {
+    return res.status(400).json({ error: 'Invalid country code' });
+  }
+
+  let conn;
+  try {
+    conn = await req.app.locals.db.getConnection();
+
+    // Get products and validate prices/stock
+    const products = await getProducts(conn, requestLanguage(req), country);
+    const byId = new Map(products.map(product => [product.id, product]));
+    let currency = null;
+    let subtotal = 0;
+    const cartLines = [];
+
+    for (const item of items) {
+      const product = byId.get(item.product_id);
+      if (!product || product.amount_minor === null) {
+        return res.status(400).json({
+          error: `No price available for product ${item.product_id}`,
+          code: 'product_pricing_error'
+        });
+      }
+      if (item.quantity > product.stock_quantity) {
+        return res.status(400).json({
+          error: `Insufficient stock for product ${item.product_id}`,
+          code: 'stock_unavailable'
+        });
+      }
+      if (currency && currency !== product.currency) {
+        return res.status(400).json({
+          error: 'Products resolve to different currencies for this country',
+          code: 'mixed_currencies'
+        });
+      }
+      currency = product.currency;
+      const lineTotal = product.amount_minor * item.quantity;
+      subtotal += lineTotal;
+      if (!Number.isSafeInteger(subtotal)) {
+        return res.status(400).json({ error: 'Order subtotal is too large' });
+      }
+      cartLines.push({
+        product_id: product.id,
+        quantity: item.quantity,
+        unit_amount_minor: product.amount_minor
+      });
+    }
+
+    // Generate shipping quote ID
+    const quoteId = generateQuoteId('sq');
+    const expiresAt = getQuoteExpiresAt();
+
+    // Create shipping quote
+    await conn.query(
+      `INSERT INTO shipping_quotes 
+       (id, customer_id, currency, subtotal_minor, country_code,
+        shipping_address_name, shipping_address_line1, shipping_address_line2,
+        shipping_address_city, shipping_address_region, shipping_address_postal_code,
+        expires_at, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+      [
+        quoteId, userId, currency, subtotal, country,
+        shipping_address.name, shipping_address.address_line1, shipping_address.address_line2 || null,
+        shipping_address.city, shipping_address.region || null, shipping_address.postal_code,
+        expiresAt
+      ]
+    );
+
+    // Insert cart items
+    for (const line of cartLines) {
+      await conn.query(
+        `INSERT INTO shipping_quotes_items (shipping_quote_id, product_id, quantity, unit_amount_minor)
+         VALUES (?, ?, ?, ?)`,
+        [quoteId, line.product_id, line.quantity, line.unit_amount_minor]
+      );
+    }
+
+    // Get warehouse for destination country
+    let warehouse;
+    try {
+      warehouse = getWarehouseForCountry(country);
+    } catch (err) {
+      return res.status(400).json({
+        error: `Shipping not available for country: ${country}`,
+        code: 'shipping_unavailable'
+      });
+    }
+
+    // Get shipping options from EasyPost
+    const shippingResult = await getShippingOptionsForRoute(warehouse, shipping_address);
+    
+    if (!shippingResult.available) {
+      return res.status(400).json({
+        error: shippingResult.message || 'Unable to calculate shipping rates',
+        code: 'shipping_unavailable'
+      });
+    }
+
+    // Create shipping option records and prepare response
+    const responseOptions = [];
+    for (const option of shippingResult.carriers) {
+      await conn.query(
+        `INSERT INTO shipping_options 
+         (id, shipping_quote_id, carrier_code, service_code, label, shipping_minor, 
+          estimated_delivery_min_days, estimated_delivery_max_days, easypost_rate_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          option.id, quoteId, option.carrier_code, option.service_code, option.label, option.shipping_minor,
+          option.estimated_delivery_min_days, option.estimated_delivery_max_days, option.easypost_rate_id
+        ]
+      );
+      responseOptions.push({
+        id: option.id,
+        carrier_code: option.carrier_code,
+        label: option.label,
+        shipping_minor: option.shipping_minor,
+        estimated_delivery_min_days: option.estimated_delivery_min_days,
+        estimated_delivery_max_days: option.estimated_delivery_max_days
+      });
+    }
+
+    return res.json({
+      shipping_quote_id: quoteId,
+      expires_at: expiresAt.toISOString(),
+      currency,
+      subtotal_minor: subtotal,
+      shipping_options: responseOptions
+    });
+  } catch (err) {
+    console.error('[STORE_SHIPPING_QUOTES] Error:', err.message);
+    return res.status(500).json({ error: 'Unable to calculate shipping quotes' });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+router.post('/shipping-quotes/:shipping_quote_id/select', authMiddleware, async (req, res) => {
+  const { shipping_option_id } = req.body || {};
+  const { shipping_quote_id } = req.params;
+  const userId = req.user.user_id;
+
+  if (!shipping_option_id || typeof shipping_option_id !== 'string') {
+    return res.status(400).json({ error: 'shipping_option_id is required' });
+  }
+
+  let conn;
+  try {
+    conn = await req.app.locals.db.getConnection();
+
+    // Get shipping quote and verify ownership and expiration
+    const quotes = await conn.query(
+      `SELECT id, customer_id, expires_at, currency, subtotal_minor, country_code,
+              shipping_address_name, shipping_address_line1, shipping_address_line2,
+              shipping_address_city, shipping_address_region, shipping_address_postal_code
+       FROM shipping_quotes WHERE id = ?`,
+      [shipping_quote_id]
+    );
+
+    if (!quotes.length) {
+      return res.status(404).json({ error: 'Shipping quote not found' });
+    }
+
+    const quote = quotes[0];
+    if (quote.customer_id !== userId) {
+      return res.status(403).json({ error: 'Not authorized to access this quote' });
+    }
+
+    if (isQuoteExpired(quote.expires_at)) {
+      return res.status(400).json({
+        error: 'Shipping quote has expired',
+        code: 'quote_expired'
+      });
+    }
+
+    // Get shipping option and verify it belongs to this quote
+    const options = await conn.query(
+      `SELECT id, shipping_quote_id, shipping_minor, carrier_code
+       FROM shipping_options WHERE id = ?`,
+      [shipping_option_id]
+    );
+
+    if (!options.length) {
+      return res.status(404).json({ error: 'Shipping option not found' });
+    }
+
+    const option = options[0];
+    if (option.shipping_quote_id !== shipping_quote_id) {
+      return res.status(400).json({ error: 'Shipping option does not belong to this quote' });
+    }
+
+    // Calculate tax
+    const subtotalWithShipping = quote.subtotal_minor + option.shipping_minor;
+    const tax = calculateTax(quote.country_code, subtotalWithShipping);
+    const total = subtotalWithShipping + tax;
+
+    // Create checkout quote
+    const checkoutQuoteId = generateQuoteId('cq');
+    const checkoutExpiresAt = getCheckoutQuoteExpiresAt();
+
+    await conn.query(
+      `INSERT INTO checkout_quotes
+       (id, customer_id, shipping_quote_id, shipping_option_id, currency,
+        subtotal_minor, shipping_minor, tax_minor, total_minor, country_code,
+        shipping_address_name, shipping_address_line1, shipping_address_line2,
+        shipping_address_city, shipping_address_region, shipping_address_postal_code,
+        expires_at, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+      [
+        checkoutQuoteId, userId, shipping_quote_id, shipping_option_id, quote.currency,
+        quote.subtotal_minor, option.shipping_minor, tax, total, quote.country_code,
+        quote.shipping_address_name, quote.shipping_address_line1, quote.shipping_address_line2,
+        quote.shipping_address_city, quote.shipping_address_region, quote.shipping_address_postal_code,
+        checkoutExpiresAt
+      ]
+    );
+
+    // Copy cart items to checkout quote
+    const items = await conn.query(
+      `SELECT product_id, quantity, unit_amount_minor FROM shipping_quotes_items WHERE shipping_quote_id = ?`,
+      [shipping_quote_id]
+    );
+
+    for (const item of items) {
+      await conn.query(
+        `INSERT INTO checkout_quotes_items (checkout_quote_id, product_id, quantity, unit_amount_minor)
+         VALUES (?, ?, ?, ?)`,
+        [checkoutQuoteId, item.product_id, item.quantity, item.unit_amount_minor]
+      );
+    }
+
+    return res.json({
+      checkout_quote_id: checkoutQuoteId,
+      expires_at: checkoutExpiresAt.toISOString(),
+      currency: quote.currency,
+      subtotal_minor: quote.subtotal_minor,
+      shipping_minor: option.shipping_minor,
+      tax_minor: tax,
+      total_minor: total
+    });
+  } catch (err) {
+    console.error('[STORE_SHIPPING_SELECT] Error:', err.message);
+    return res.status(500).json({ error: 'Unable to process shipping selection' });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+router.post('/payment-intent', authMiddleware, async (req, res) => {
+  const { checkout_quote_id } = req.body || {};
+  const userId = req.user.user_id;
+  const idempotencyKey = req.get('Idempotency-Key');
+
+  if (!stripe) {
+    return res.status(503).json({ error: 'Payment processing is not configured' });
+  }
+
+  if (!checkout_quote_id || typeof checkout_quote_id !== 'string') {
+    return res.status(400).json({ error: 'checkout_quote_id is required' });
+  }
+
+  let conn;
+  try {
+    conn = await req.app.locals.db.getConnection();
+
+    // Get checkout quote and verify ownership and expiration
+    const quotes = await conn.query(
+      `SELECT id, customer_id, expires_at, currency, total_minor, payment_intent_id, status
+       FROM checkout_quotes WHERE id = ?`,
+      [checkout_quote_id]
+    );
+
+    if (!quotes.length) {
+      return res.status(404).json({ error: 'Checkout quote not found' });
+    }
+
+    const quote = quotes[0];
+    if (quote.customer_id !== userId) {
+      return res.status(403).json({ error: 'Not authorized to access this quote' });
+    }
+
+    if (isQuoteExpired(quote.expires_at)) {
+      return res.status(400).json({
+        error: 'Checkout quote has expired',
+        code: 'quote_expired'
+      });
+    }
+
+    // If payment intent already exists, return it
+    if (quote.payment_intent_id) {
+      try {
+        const existingIntent = await stripe.paymentIntents.retrieve(quote.payment_intent_id);
+        return res.json({
+          clientSecret: existingIntent.client_secret,
+          intentId: existingIntent.id,
+          currency: quote.currency.toLowerCase(),
+          amount_minor: quote.total_minor
+        });
+      } catch (err) {
+        console.error('[STRIPE] Failed to retrieve existing payment intent:', err.message);
+        return res.status(500).json({ error: 'Failed to retrieve payment intent' });
+      }
+    }
+
+    // Create new payment intent
+    try {
+      const intentOptions = {
+        amount: quote.total_minor,
+        currency: quote.currency.toLowerCase(),
+        payment_method_types: ['card'],
+        metadata: {
+          checkout_quote_id,
+          user_id: userId,
+          customer_id: userId
+        }
+      };
+
+      if (idempotencyKey) {
+        intentOptions.idempotency_key = idempotencyKey;
+      }
+
+      const paymentIntent = await stripe.paymentIntents.create(intentOptions);
+
+      // Store payment_intent_id in checkout quote
+      await conn.query(
+        `UPDATE checkout_quotes SET payment_intent_id = ?, status = 'payment_processing'
+         WHERE id = ?`,
+        [paymentIntent.id, checkout_quote_id]
+      );
+
+      return res.json({
+        clientSecret: paymentIntent.client_secret,
+        intentId: paymentIntent.id,
+        currency: quote.currency.toLowerCase(),
+        amount_minor: quote.total_minor
+      });
+    } catch (err) {
+      console.error('[STRIPE] Failed to create payment intent:', err.message);
+      return res.status(500).json({ error: 'Failed to create payment intent' });
+    }
+  } catch (err) {
+    console.error('[STORE_PAYMENT_INTENT] Error:', err.message);
+    return res.status(500).json({ error: 'Unable to create payment intent' });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+router.post('/orders', authMiddleware, async (req, res) => {
+  const { checkout_quote_id, payment_intent_id, customer } = req.body || {};
+  const userId = req.user.user_id;
+
+  if (!stripe) {
+    return res.status(503).json({ error: 'Payment processing is not configured' });
+  }
+
+  if (!checkout_quote_id || !payment_intent_id || !customer) {
+    return res.status(400).json({ error: 'checkout_quote_id, payment_intent_id, and customer are required' });
+  }
+
+  if (!customer.name || !customer.email) {
+    return res.status(400).json({ error: 'customer.name and customer.email are required' });
+  }
+
+  let conn;
+  try {
+    conn = await req.app.locals.db.getConnection();
+
+    // Get checkout quote and verify ownership
+    const quotes = await conn.query(
+      `SELECT id, customer_id, expires_at, currency, subtotal_minor, shipping_minor, tax_minor, total_minor,
+              shipping_address_name, shipping_address_line1, shipping_address_line2,
+              shipping_address_city, shipping_address_region, shipping_address_postal_code, country_code
+       FROM checkout_quotes WHERE id = ?`,
+      [checkout_quote_id]
+    );
+
+    if (!quotes.length) {
+      return res.status(404).json({ error: 'Checkout quote not found' });
+    }
+
+    const quote = quotes[0];
+    if (quote.customer_id !== userId) {
+      return res.status(403).json({ error: 'Not authorized to access this quote' });
+    }
+
+    if (isQuoteExpired(quote.expires_at)) {
+      return res.status(400).json({
+        error: 'Checkout quote has expired',
+        code: 'quote_expired'
+      });
+    }
+
+    // Verify payment intent with Stripe
+    let paymentIntent;
+    try {
+      paymentIntent = await stripe.paymentIntents.retrieve(payment_intent_id);
+    } catch (err) {
+      console.error('[STRIPE] Failed to retrieve payment intent:', err.message);
+      return res.status(400).json({
+        error: 'Invalid payment intent',
+        code: 'invalid_payment_intent'
+      });
+    }
+
+    // Verify payment succeeded and amount matches
+    if (paymentIntent.status !== 'succeeded' && paymentIntent.status !== 'processing') {
+      return res.status(400).json({
+        error: 'Payment has not been completed',
+        code: 'payment_not_succeeded'
+      });
+    }
+
+    if (paymentIntent.amount !== quote.total_minor) {
+      console.error(`[STRIPE] Amount mismatch: payment=${paymentIntent.amount}, quote=${quote.total_minor}`);
+      return res.status(400).json({
+        error: 'Payment amount does not match quote',
+        code: 'amount_mismatch'
+      });
+    }
+
+    if (paymentIntent.currency !== quote.currency.toLowerCase()) {
+      return res.status(400).json({
+        error: 'Payment currency does not match quote',
+        code: 'currency_mismatch'
+      });
+    }
+
+    // Check if order already exists for this payment intent (idempotency)
+    const existingOrders = await conn.query(
+      `SELECT id, order_id FROM orders WHERE payment = ? LIMIT 1`,
+      [payment_intent_id]
+    );
+
+    if (existingOrders.length) {
+      return res.status(409).json({
+        status: 'success',
+        order_id: existingOrders[0].order_id,
+        message: 'Order already created for this payment'
+      });
+    }
+
+    // Get cart items
+    const items = await conn.query(
+      `SELECT product_id, quantity FROM checkout_quotes_items WHERE checkout_quote_id = ?`,
+      [checkout_quote_id]
+    );
+
+    if (!items.length) {
+      return res.status(400).json({ error: 'Cart is empty' });
+    }
+
+    // Verify stock availability
+    for (const item of items) {
+      const products = await conn.query(
+        `SELECT stock_quantity FROM products WHERE id = ?`,
+        [item.product_id]
+      );
+
+      if (!products.length || products[0].stock_quantity < item.quantity) {
+        return res.status(400).json({
+          error: `Insufficient stock for product ${item.product_id}`,
+          code: 'stock_unavailable'
+        });
+      }
+    }
+
+    // Generate order ID (8-character alphanumeric)
+    const orderId = generateQuoteId('ORD').substring(0, 8).toUpperCase();
+
+    // Create order records (one per product) and decrement stock
+    for (const item of items) {
+      await conn.query(
+        `INSERT INTO orders
+         (order_id, customer_id, customer_name, customer_email,
+          shipping_address, shipping_city, shipping_postalcode, shipping_country,
+          payment, product_id, quantity, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+        [
+          orderId, userId, customer.name, customer.email,
+          quote.shipping_address_line1 + (quote.shipping_address_line2 ? ' ' + quote.shipping_address_line2 : ''),
+          quote.shipping_address_city, quote.shipping_address_postal_code, quote.country_code,
+          payment_intent_id, item.product_id, item.quantity
+        ]
+      );
+
+      // Decrement stock
+      await conn.query(
+        `UPDATE products SET stock_quantity = stock_quantity - ? WHERE id = ?`,
+        [item.quantity, item.product_id]
+      );
+    }
+
+    // Mark checkout quote as completed
+    await conn.query(
+      `UPDATE checkout_quotes SET status = 'completed' WHERE id = ?`,
+      [checkout_quote_id]
+    );
+
+    // Mark shipping quote as closed
+    const shippingQuotes = await conn.query(
+      `SELECT shipping_quote_id FROM checkout_quotes WHERE id = ?`,
+      [checkout_quote_id]
+    );
+    if (shippingQuotes.length) {
+      await conn.query(
+        `UPDATE shipping_quotes SET status = 'closed' WHERE id = ?`,
+        [shippingQuotes[0].shipping_quote_id]
+      );
+    }
+
+    return res.status(201).json({
+      status: 'success',
+      order_id: orderId
+    });
+  } catch (err) {
+    console.error('[STORE_ORDERS] Error:', err.message);
+    return res.status(500).json({ error: 'Unable to create order' });
+  } finally {
+    if (conn) conn.release();
+  }
+});
 
 module.exports = router;
