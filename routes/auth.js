@@ -4,6 +4,7 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const { importSPKI, jwtVerify } = require('jose');
 const { authMiddleware, JWT_SECRET } = require('../middleware/auth');
+const { reserveLoginAttempt } = require('../middleware/login-rate-limit');
 const {
   isEmailDeliveryConfigured,
   sendVerificationEmail,
@@ -15,6 +16,7 @@ const router = express.Router();
 const TAUCHO_SSO_ISSUER = process.env.TAUCHO_SSO_ISSUER || 'https://api.taucho.org';
 const TAUCHO_SSO_AUDIENCE = process.env.TAUCHO_SSO_AUDIENCE || 'https://api.unicornextermination.info';
 const TAUCHO_SSO_MAX_AGE_SECONDS = 300;
+const DUMMY_PASSWORD_HASH = '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
 
 function createLoginToken(user) {
   return jwt.sign(
@@ -207,20 +209,34 @@ router.get('/verify-email', async (req, res) => {
 
 // POST /auth/login
 router.post('/login', async (req, res) => {
-  const email = normalizeEmail(req.body.email);
-  const { password } = req.body;
-  if (!email || !password) return res.status(400).json({ error: 'email and password are required' });
+  const { identifier: suppliedIdentifier, email: suppliedEmail, password } = req.body || {};
+  const hasIdentifier = suppliedIdentifier !== undefined;
+  const hasEmail = suppliedEmail !== undefined;
+  const identifier = normalizeEmail(hasIdentifier ? suppliedIdentifier : suppliedEmail);
+  if (!identifier || identifier.length > 255 || typeof password !== 'string' || !password ||
+      (hasIdentifier && hasEmail && (!normalizeEmail(suppliedEmail) || identifier !== normalizeEmail(suppliedEmail)))) {
+    return res.status(400).json({ error: 'identifier and password are required, and identifier and email must match' });
+  }
+  const releaseAttempt = reserveLoginAttempt(identifier, req.ip);
+  if (!releaseAttempt) {
+    res.set('Retry-After', '900');
+    return res.status(429).json({ error: 'Too many login attempts. Please try again later.' });
+  }
   const db = req.app.locals.db;
+  let conn;
   try {
-    const conn = await db.getConnection();
+    conn = await db.getConnection();
+    const column = identifier.includes('@') ? 'email' : 'username';
     const users = await conn.query(
-      'SELECT id, email, password_hash, password_login_enabled, email_verified_at FROM users WHERE email = ?',
-      [email]
+      `SELECT id, email, password_hash, password_login_enabled, email_verified_at FROM users WHERE ${column} = ? LIMIT 1`,
+      [identifier]
     );
     conn.release();
-    if (users.length === 0) return res.status(401).json({ error: 'Invalid email or password' });
+    conn = undefined;
     const user = users[0];
-    if (!bcrypt.compareSync(password, user.password_hash)) return res.status(401).json({ error: 'Invalid email or password' });
+    const passwordMatches = await bcrypt.compare(password, user ? user.password_hash : DUMMY_PASSWORD_HASH);
+    if (!user || !passwordMatches) return res.status(401).json({ error: 'Invalid email or password' });
+    releaseAttempt();
     if (!user.email_verified_at) {
       return res.status(403).json({ error: 'Confirm your email address before signing in. Check your inbox or request a new confirmation email.' });
     }
@@ -230,8 +246,11 @@ router.post('/login', async (req, res) => {
     const token = createLoginToken(user);
     res.json({ message: 'Login successful', token, user_id: Number(user.id), email: user.email });
   } catch (err) {
+    releaseAttempt();
     console.error('[AUTH] Login error:', err.message);
     res.status(500).json({ error: 'Login failed' });
+  } finally {
+    if (conn) conn.release();
   }
 });
 

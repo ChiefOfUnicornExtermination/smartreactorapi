@@ -113,6 +113,27 @@ async function ensureTauchoSsoSchema() {
 }
 setTimeout(() => ensureTauchoSsoSchema(), 2000);
 
+async function ensureUsernameSchema() {
+  let conn;
+  try {
+    conn = await dbPool.getConnection();
+    const columns = await conn.query('SHOW COLUMNS FROM users LIKE ?', ['username']);
+    if (!columns.length) {
+      await conn.query('ALTER TABLE users ADD COLUMN username VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL');
+    }
+    const indexes = await conn.query('SHOW INDEX FROM users WHERE Key_name = ?', ['uq_users_username']);
+    if (!indexes.length) {
+      await conn.query('CREATE UNIQUE INDEX uq_users_username ON users (username)');
+    }
+    console.log('✓ Username schema ready');
+  } catch (err) {
+    console.error('Failed to ensure username schema:', err.message);
+  } finally {
+    if (conn) conn.release();
+  }
+}
+setTimeout(() => ensureUsernameSchema(), 2000);
+
 async function ensureEmailVerificationSchema() {
   let conn;
   try {

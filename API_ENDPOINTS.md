@@ -17,10 +17,12 @@ Response: {
 ```
 
 ### POST /auth/login
-Login with email/password
+Login with an email or username and password. Existing clients may continue to
+send `email` instead of `identifier`. If both are supplied, they must match
+after trimming and case normalization; either field may contain a username.
 ```
 Body: {
-  "email": "user@example.com",
+  "identifier": "user@example.com",
   "password": "password123"
 }
 Response: {
@@ -30,6 +32,24 @@ Response: {
   "email": "user@example.com"
 }
 ```
+
+Unknown identifiers and incorrect passwords return the same `401` response.
+Unverified email addresses and accounts without password login enabled remain
+ineligible to log in. Failed or pending attempts are limited to 10 per
+normalized identifier and 100 per source IP per 15 minutes per server process
+(`429`); successful credential checks do not consume the limit. Taucho users
+share the source-IP limit. The limit is not shared across instances or restarts,
+so a shared rate limiter or gateway protection is recommended for
+multi-instance deployments. The configured trusted proxy must supply the
+correct client IP.
+
+Usernames are optional and are not currently assigned by signup or SSO. An
+administrator must provision a unique username before username login can work.
+Use case-insensitive, trimmed names without `@`, so they cannot be confused
+with email addresses. Existing accounts can continue to use their email.
+SSO-created accounts without password login currently need to authenticate
+through SSO and call `/auth/password`; there is no unauthenticated password
+recovery endpoint yet.
 
 ### POST /auth/verify-email/resend
 Resend email verification link
