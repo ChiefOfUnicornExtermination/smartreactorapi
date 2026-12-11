@@ -263,14 +263,18 @@ Start wave animation (auth required)
 ```
 Headers: Authorization: Bearer <token>
 Body: {
-  "speed": 100,
-  "direction": "forward"
+  "color": "white",
+  "brightness": 200,
+  "motorSpeed": 100,
+  "durationSeconds": 0
 }
 Response: {
-  "success": true,
-  "animation": "wave"
+  "status": "ok",
+  "motorSpeed": 100
 }
 ```
+`motorSpeed` is an integer 1-100. The motor cannot turn the mechanism at low power, so the API sends
+the device a value scaled onto 81-100 (1 -> 81, 50 -> 90, 100 -> 100). Responses always use the 1-100 scale.
 
 ### POST /devices/:deviceId/wave/stop
 Stop wave animation (auth required)

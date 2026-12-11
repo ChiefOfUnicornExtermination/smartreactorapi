@@ -2,6 +2,8 @@ const express = require('express');
 const crypto = require('crypto');
 const { authMiddleware } = require('../middleware/auth');
 
+const { userSpeedToDeviceSpeed } = require('../services/motor-speed');
+
 const router = express.Router();
 
 function generateClaimCode() {
@@ -208,7 +210,7 @@ router.post('/:deviceId/wave', authMiddleware, async (req, res) => {
   const command = [
     `color=${color.toLowerCase()}`,
     `brightness=${brightness}`,
-    `motorSpeed=${motorSpeed}`,
+    `motorSpeed=${userSpeedToDeviceSpeed(motorSpeed)}`,
     `durationSeconds=${durationSeconds}`
   ].join(';');
 
