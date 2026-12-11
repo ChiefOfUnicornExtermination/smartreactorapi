@@ -1,14 +1,27 @@
 const crypto = require('crypto');
-const EasyPostClient = require('@easypost/api');
 
-// Initialize EasyPost client - optional since tests may not have EASYPOST_API_KEY
+// Mock rates and the test warehouse are for local development and tests only.
+function mocksAllowed() {
+  return process.env.NODE_ENV !== 'production';
+}
+
+// Lazily created so a missing module or key never crashes server startup.
 let client;
-try {
-  if (process.env.EASYPOST_API_KEY) {
-    client = new EasyPostClient(process.env.EASYPOST_API_KEY);
+let clientKey;
+function getClient() {
+  const apiKey = process.env.EASYPOST_API_KEY;
+  if (!apiKey) return null;
+  if (client && clientKey === apiKey) return client;
+  try {
+    const EasyPost = require('@easypost/api');
+    const EasyPostClient = EasyPost.default || EasyPost.Client || EasyPost;
+    client = new EasyPostClient(apiKey);
+    clientKey = apiKey;
+    return client;
+  } catch (err) {
+    console.error('[EASYPOST] Failed to initialize client:', err.message);
+    return null;
   }
-} catch (err) {
-  console.error('[EASYPOST] Failed to initialize client:', err.message);
 }
 
 // Get warehouse configuration from environment
@@ -32,9 +45,11 @@ function getWarehouseForCountry(destinationCountry) {
   const postal_code = process.env[`WAREHOUSE_${warehouseKey}_POSTAL_CODE`];
   const country = process.env[`WAREHOUSE_${warehouseKey}_COUNTRY`];
 
-  // If warehouse config is incomplete but we have partial data, use defaults for testing
   if (!name || !address_line1 || !city || !country) {
-    // For testing/development - provide mock warehouse
+    if (!mocksAllowed()) {
+      throw new Error(`Warehouse ${warehouseKey} is not configured`);
+    }
+    // Development/tests only - provide mock warehouse
     console.warn(`[WAREHOUSE] Incomplete config for ${warehouseKey}, using test warehouse`);
     
     const testWarehouses = {
@@ -148,11 +163,22 @@ function addressToEasyPostFormat(address) {
 
 // Get shipping options from EasyPost for a given route
 // Returns real carrier rates based on origin and destination
-// Falls back to mock options if EasyPost is not available (for testing)
+// Falls back to mock options outside production only; in production failures
+// return available:false so customers never see fake prices.
+const SHIPPING_UNAVAILABLE = {
+  available: false,
+  message: 'Shipping rates are temporarily unavailable. Please try again later.',
+  carriers: []
+};
+
 async function getShippingOptionsForRoute(originAddress, destinationAddress) {
   try {
+    const client = getClient();
     if (!client) {
-      // In test/dev mode without EasyPost, return mock options
+      if (!mocksAllowed()) {
+        console.error('[SHIPPING] EasyPost is not configured; refusing to return mock rates in production');
+        return { ...SHIPPING_UNAVAILABLE };
+      }
       console.warn('[SHIPPING] EasyPost not configured, using mock shipping options');
       return getMockShippingOptions();
     }
@@ -204,7 +230,7 @@ async function getShippingOptionsForRoute(originAddress, destinationAddress) {
     };
   } catch (err) {
     console.error('[EASYPOST] Error getting rates:', err.message);
-    // Return mock options on error (for development/testing)
+    if (!mocksAllowed()) return { ...SHIPPING_UNAVAILABLE };
     return getMockShippingOptions();
   }
 }

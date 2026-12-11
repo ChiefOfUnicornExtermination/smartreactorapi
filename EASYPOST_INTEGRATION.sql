@@ -1,3 +1,6 @@
+-- DEPRECATED: the EasyPost columns (service_code, easypost_rate_id) are already part of
+-- SHOPPING_SYSTEM_MIGRATION_MARIADB.sql. Do not run this file separately.
+
 -- EasyPost Integration Schema Extension
 -- Adds support for storing EasyPost rate IDs for shipping options
 
