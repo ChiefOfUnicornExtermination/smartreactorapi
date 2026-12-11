@@ -11,6 +11,7 @@ const {
   getCheckoutQuoteExpiresAt,
   isQuoteExpired
 } = require('../services/shipping');
+const { OrderError, createOrderForPayment, sendConfirmation } = require('../services/orders');
 
 let stripe;
 if (process.env.STRIPE_SECRET_KEY) {
@@ -404,6 +405,9 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
     }
 
     // If payment intent already exists, return it
+    if (quote.status === 'completed') {
+      return res.status(409).json({ error: 'Checkout quote has already been completed', code: 'quote_completed' });
+    }
     if (quote.payment_intent_id) {
       try {
         const existingIntent = await stripe.paymentIntents.retrieve(quote.payment_intent_id);
@@ -427,16 +431,13 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
         payment_method_types: ['card'],
         metadata: {
           checkout_quote_id,
-          user_id: userId,
-          customer_id: userId
+          user_id: String(userId),
+          customer_id: String(userId)
         }
       };
 
-      if (idempotencyKey) {
-        intentOptions.idempotency_key = idempotencyKey;
-      }
-
-      const paymentIntent = await stripe.paymentIntents.create(intentOptions);
+      const requestOptions = idempotencyKey ? { idempotencyKey } : undefined;
+      const paymentIntent = await stripe.paymentIntents.create(intentOptions, requestOptions);
 
       // Store payment_intent_id in checkout quote
       await conn.query(
@@ -557,80 +558,30 @@ router.post('/orders', authMiddleware, async (req, res) => {
       });
     }
 
-    // Get cart items
-    const items = await conn.query(
-      `SELECT product_id, quantity FROM checkout_quotes_items WHERE checkout_quote_id = ?`,
-      [checkout_quote_id]
-    );
-
-    if (!items.length) {
-      return res.status(400).json({ error: 'Cart is empty' });
-    }
-
-    // Verify stock availability
-    for (const item of items) {
-      const products = await conn.query(
-        `SELECT stock_quantity FROM products WHERE id = ?`,
-        [item.product_id]
-      );
-
-      if (!products.length || products[0].stock_quantity < item.quantity) {
-        return res.status(400).json({
-          error: `Insufficient stock for product ${item.product_id}`,
-          code: 'stock_unavailable'
-        });
+    let result;
+    try {
+      result = await createOrderForPayment(conn, { checkoutQuoteId: checkout_quote_id, paymentIntent, customer });
+    } catch (err) {
+      if (err instanceof OrderError) {
+        return res.status(err.code === 'quote_not_found' ? 404 : 400).json({ error: err.message, code: err.code });
       }
+      throw err;
     }
 
-    // Generate order ID (8-character alphanumeric)
-    const orderId = generateQuoteId('ORD').substring(0, 8).toUpperCase();
-
-    // Create order records (one per product) and decrement stock
-    for (const item of items) {
-      await conn.query(
-        `INSERT INTO orders
-         (order_id, customer_id, customer_name, customer_email,
-          shipping_address, shipping_city, shipping_postalcode, shipping_country,
-          payment, product_id, quantity, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
-        [
-          orderId, userId, customer.name, customer.email,
-          quote.shipping_address_line1 + (quote.shipping_address_line2 ? ' ' + quote.shipping_address_line2 : ''),
-          quote.shipping_address_city, quote.shipping_address_postal_code, quote.country_code,
-          payment_intent_id, item.product_id, item.quantity
-        ]
-      );
-
-      // Decrement stock
-      await conn.query(
-        `UPDATE products SET stock_quantity = stock_quantity - ? WHERE id = ?`,
-        [item.quantity, item.product_id]
-      );
+    if (!result.created) {
+      return res.status(409).json({
+        status: 'success',
+        order_id: result.orderId,
+        message: 'Order already created for this payment'
+      });
     }
 
-    // Mark checkout quote as completed
-    await conn.query(
-      `UPDATE checkout_quotes SET status = 'completed' WHERE id = ?`,
-      [checkout_quote_id]
-    );
-
-    // Mark shipping quote as closed
-    const shippingQuotes = await conn.query(
-      `SELECT shipping_quote_id FROM checkout_quotes WHERE id = ?`,
-      [checkout_quote_id]
-    );
-    if (shippingQuotes.length) {
-      await conn.query(
-        `UPDATE shipping_quotes SET status = 'closed' WHERE id = ?`,
-        [shippingQuotes[0].shipping_quote_id]
-      );
-    }
+    sendConfirmation(result, customer);
 
     return res.status(201).json({
       status: 'success',
-      order_id: orderId
-    });
-  } catch (err) {
+      order_id: result.orderId
+    });  } catch (err) {
     console.error('[STORE_ORDERS] Error:', err.message);
     return res.status(500).json({ error: 'Unable to create order' });
   } finally {

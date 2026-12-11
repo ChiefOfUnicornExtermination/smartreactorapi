@@ -1,3 +1,7 @@
+-- DEPRECATED / DO NOT RUN ON MARIADB: use SHOPPING_SYSTEM_MIGRATION_MARIADB.sql instead.
+-- This file hard-codes BIGINT column types and fails with errno 150 when they differ from users.id/products.id.
+-- It also lacks the EasyPost columns (service_code, easypost_rate_id).
+
 -- Shopping System Schema Extension
 -- Adds tables for shipping quotes, checkout quotes, and order finalization
 

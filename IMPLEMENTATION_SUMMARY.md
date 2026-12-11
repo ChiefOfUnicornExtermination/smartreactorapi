@@ -1,5 +1,7 @@
 # 🎉 Shopping System Implementation - COMPLETE
 
+> **Update:** `SHOPPING_SYSTEM_MIGRATION.sql` is deprecated (errno 150 on MariaDB). Run `SHOPPING_SYSTEM_MIGRATION_MARIADB.sql` then `ORDERS_MIGRATION_MARIADB.sql`. See `CHECKOUT_SETUP.md`.
+
 **Status:** ✅ **PRODUCTION READY**  
 **Date:** November 30, 2026  
 **Commits:** 3 commits (0f3e073, abe5470, 37213bf)  

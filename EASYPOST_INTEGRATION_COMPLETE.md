@@ -1,5 +1,7 @@
 # EasyPost Shipping Integration - Completion Report
 
+> **Update:** mock shipping rates and the test warehouse are now used only when `NODE_ENV` is not `production`. In production, missing/failed EasyPost config returns a `shipping_unavailable` error. Use `SHOPPING_SYSTEM_MIGRATION_MARIADB.sql` (not `EASYPOST_INTEGRATION.sql`). See `CHECKOUT_SETUP.md`.
+
 ## Overview
 
 The shopping system's shipping service has been successfully completed and integrated with EasyPost for real-time shipping rate calculations. The system now supports multi-warehouse routing with automatic carrier selection based on destination countries.

@@ -1,5 +1,7 @@
 # Shopping System Completion - EasyPost Integration Summary
 
+> **Update:** mocks are dev/test only (not in production) and `EASYPOST_INTEGRATION.sql` is deprecated. See `CHECKOUT_SETUP.md`.
+
 ## Problem Statement
 
 The shopping cart system was partially implemented with payment and basic shipping quote endpoints, but the actual shipping service integration was incomplete. The shipping quote endpoint was calling a non-existent `getShippingOptionsForCountry()` function, preventing customers from completing purchases with real shipping options.

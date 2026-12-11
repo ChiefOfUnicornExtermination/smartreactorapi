@@ -1,5 +1,7 @@
 # 🎊 Shopping System - Implementation Complete!
 
+> **Update:** `SHOPPING_SYSTEM_MIGRATION.sql` is deprecated (errno 150 on MariaDB). Run `SHOPPING_SYSTEM_MIGRATION_MARIADB.sql` then `ORDERS_MIGRATION_MARIADB.sql`. See `CHECKOUT_SETUP.md`.
+
 ## ✅ What Was Accomplished
 
 Your shopping cart checkout system is now **fully functional and production-ready**!

@@ -20,6 +20,8 @@ if (!process.env.JWT_SECRET && process.env.NODE_ENV === 'production') {
 
 const app = express();
 app.set('trust proxy', 1);
+// Stripe webhook needs the raw body, so it must be registered before express.json().
+app.use('/store/stripe-webhook', require('./routes/stripe-webhook'));
 app.use(express.json());
 app.use(cors());
 

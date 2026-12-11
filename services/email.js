@@ -120,6 +120,68 @@ async function sendContactEmail({ name, email, subject, message }) {
   }
 }
 
+function formatMinor(amountMinor, currency) {
+  try {
+    const formatter = new Intl.NumberFormat('en', { style: 'currency', currency });
+    const digits = formatter.resolvedOptions().maximumFractionDigits;
+    return formatter.format(Number(amountMinor) / Math.pow(10, digits));
+  } catch (err) {
+    return `${amountMinor} ${currency}`;
+  }
+}
+
+async function sendOrderConfirmationEmail({ email, name, orderId, currency, subtotalMinor, shippingMinor, taxMinor, totalMinor, itemCount }) {
+  if (!isEmailDeliveryConfigured()) {
+    throw new Error('Email delivery is not configured');
+  }
+
+  const lines = [
+    ['Items', String(itemCount)],
+    ['Subtotal', formatMinor(subtotalMinor, currency)],
+    ['Shipping', formatMinor(shippingMinor, currency)],
+    ['Tax', formatMinor(taxMinor, currency)],
+    ['Total', formatMinor(totalMinor, currency)]
+  ];
+  const text = [
+    `Hello ${name},`,
+    '',
+    `Thank you for your order. Your order number is ${orderId}.`,
+    '',
+    ...lines.map(([label, value]) => `${label}: ${value}`)
+  ].join('\n');
+  const html = [
+    '<!doctype html><html><body style="font-family:Arial,sans-serif;line-height:1.5;color:#17202a">',
+    `<p>Hello ${escapeHtml(name)},</p>`,
+    `<p>Thank you for your order. Your order number is <strong>${escapeHtml(orderId)}</strong>.</p>`,
+    '<table style="border-collapse:collapse">',
+    ...lines.map(([label, value]) => `<tr><td style="padding:2px 16px 2px 0">${label}</td><td>${escapeHtml(value)}</td></tr>`),
+    '</table>',
+    '</body></html>'
+  ].join('');
+
+  const response = await fetch(SENDGRID_MAIL_URL, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${process.env.SENDGRID_API_KEY}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      personalizations: [{ to: [{ email }] }],
+      from: { email: process.env.EMAIL_FROM },
+      subject: `Smart Device order confirmation ${orderId}`,
+      content: [
+        { type: 'text/plain', value: text },
+        { type: 'text/html', value: html }
+      ]
+    })
+  });
+
+  if (!response.ok) {
+    const responseBody = await response.text();
+    throw new Error(`SendGrid rejected order email (${response.status}): ${responseBody}`);
+  }
+}
+
 function verificationSuccessPage() {
   const webBaseUrl = process.env.WEB_BASE_URL || DEFAULT_WEB_BASE_URL;
   return `<!doctype html>
@@ -147,6 +209,7 @@ function verificationFailurePage() {
 module.exports = {
   isEmailDeliveryConfigured,
   sendContactEmail,
+  sendOrderConfirmationEmail,
   sendVerificationEmail,
   verificationFailurePage,
   verificationSuccessPage
