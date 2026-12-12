@@ -43,7 +43,7 @@ async function createOrderForPayment(conn, { checkoutQuoteId, paymentIntent, cus
       `SELECT id, customer_id, currency, subtotal_minor, shipping_minor, tax_minor, total_minor,
               shipping_address_name, shipping_address_line1, shipping_address_line2,
               shipping_address_city, shipping_address_region, shipping_address_postal_code,
-              country_code, shipping_quote_id, payment_intent_id, status
+              country_code, shipping_quote_id, shipping_option_id, payment_intent_id, status
        FROM checkout_quotes WHERE id = ? FOR UPDATE`,
       [checkoutQuoteId]
     );
@@ -75,6 +75,14 @@ async function createOrderForPayment(conn, { checkoutQuoteId, paymentIntent, cus
     );
     if (!items.length) throw new OrderError('empty_cart', 'Cart is empty');
 
+    // Kept on the order so the label can be bought later (EasyPost needs shipment + rate ids).
+    const options = quote.shipping_option_id
+      ? await conn.query(
+        'SELECT carrier_code, easypost_rate_id, easypost_shipment_id FROM shipping_options WHERE id = ?',
+        [quote.shipping_option_id])
+      : [];
+    const option = (Array.isArray(options) && options[0]) || {};
+
     const orderId = await uniqueOrderId(conn);
     const address = quote.shipping_address_line1 +
       (quote.shipping_address_line2 ? ' ' + quote.shipping_address_line2 : '');
@@ -92,12 +100,13 @@ async function createOrderForPayment(conn, { checkoutQuoteId, paymentIntent, cus
         `INSERT INTO orders
          (order_id, customer_id, customer_name, customer_email,
           shipping_address, shipping_city, shipping_postalcode, shipping_country,
-          payment, product_id, quantity, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+          payment, product_id, quantity, status, carrier_code, easypost_rate_id, easypost_shipment_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
         [
           orderId, quote.customer_id, customer.name, customer.email,
           address, quote.shipping_address_city, quote.shipping_address_postal_code, quote.country_code,
-          paymentIntent.id, item.product_id, item.quantity
+          paymentIntent.id, item.product_id, item.quantity,
+          option.carrier_code || null, option.easypost_rate_id || null, option.easypost_shipment_id || null
         ]
       );
     }

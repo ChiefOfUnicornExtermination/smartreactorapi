@@ -26,6 +26,12 @@ CREATE TABLE IF NOT EXISTS orders (
   product_id ', @pid_type, ' NOT NULL,
   quantity INT NOT NULL,
   status VARCHAR(32) NOT NULL DEFAULT ''pending'',
+  carrier_code VARCHAR(50) NULL,
+  easypost_rate_id VARCHAR(255) NULL,
+  easypost_shipment_id VARCHAR(255) NULL,
+  tracking_code VARCHAR(255) NULL,
+  tracking_url VARCHAR(512) NULL,
+  label_url VARCHAR(512) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
@@ -39,3 +45,15 @@ PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 -- Pre-existing orders tables: enforce idempotency (fails only if duplicate rows exist; clean them first).
 CREATE UNIQUE INDEX IF NOT EXISTS uq_orders_payment_product ON orders (payment, product_id);
+
+-- Pre-existing orders tables: shipping fulfilment columns.
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS carrier_code VARCHAR(50) NULL,
+  ADD COLUMN IF NOT EXISTS easypost_rate_id VARCHAR(255) NULL,
+  ADD COLUMN IF NOT EXISTS easypost_shipment_id VARCHAR(255) NULL,
+  ADD COLUMN IF NOT EXISTS tracking_code VARCHAR(255) NULL,
+  ADD COLUMN IF NOT EXISTS tracking_url VARCHAR(512) NULL,
+  ADD COLUMN IF NOT EXISTS label_url VARCHAR(512) NULL;
+
+-- Shipment id of the EasyPost quote (needed with easypost_rate_id to buy a label).
+ALTER TABLE shipping_options ADD COLUMN IF NOT EXISTS easypost_shipment_id VARCHAR(255) NULL;

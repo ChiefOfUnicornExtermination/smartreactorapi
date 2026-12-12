@@ -19,3 +19,20 @@ Run in order against the `smartdevice` database:
 
 ## Stripe webhook
 Point a Stripe endpoint at `https://<api-host>/store/stripe-webhook` with events `payment_intent.succeeded` and `payment_intent.payment_failed`. Orders are created idempotently by either the webhook or `POST /store/orders` (whichever arrives first); a failed payment cancels pending orders and restores stock.
+
+
+## Order lookup
+- `GET /store/orders` – the signed-in user's orders (grouped by `order_id`, newest first).
+- `GET /store/orders/:order_id` – one order (404 unless it belongs to the caller). Use for the success page. `POST /store/orders` now requires a `succeeded` PaymentIntent; if the browser call is rejected, the webhook still creates the order, so poll this endpoint.
+- Orders store `carrier_code`, `easypost_rate_id`, `easypost_shipment_id` (re-run `ORDERS_MIGRATION_MARIADB.sql`, which also adds `shipping_options.easypost_shipment_id`) plus empty `tracking_code`/`tracking_url`/`label_url` for fulfilment. Label purchase is not automated yet.
+
+## Stripe test-mode go-live checklist
+1. Run both migrations (above), then deploy this API with `STRIPE_SECRET_KEY=sk_test_...`, `STRIPE_WEBHOOK_SECRET`, `EASYPOST_API_KEY` (test key), `WAREHOUSE_*`, optionally `SENDGRID_API_KEY`/`EMAIL_FROM`. Use the test publishable key (`pk_test_...`) in the frontend.
+2. Stripe Dashboard (test mode) → Developers → Webhooks → add `https://<api-host>/store/stripe-webhook`, events `payment_intent.succeeded` and `payment_intent.payment_failed`; copy the signing secret into `STRIPE_WEBHOOK_SECRET` and redeploy. Locally: `stripe listen --forward-to localhost:<port>/store/stripe-webhook`.
+3. Buy with card `4242 4242 4242 4242`, any future expiry, any CVC/ZIP. Declines: `4000 0000 0000 0002`.
+4. Verify:
+   - A row exists in `orders` (status `pending`, `payment` = `pi_...`, EasyPost ids set) and `products.stock_quantity` dropped by the quantity.
+   - `GET /store/orders/<order_id>` returns the order; the confirmation email arrives (if configured).
+   - Stripe webhook delivery shows 200. Log lines to look for: no `[STRIPE_WEBHOOK] Signature verification failed`, no `needs manual review`, no `[ORDERS] Confirmation email failed`.
+   - Re-sending the event in Stripe creates no second order (idempotent).
+   - Declined card: orders cancelled and stock restored.
