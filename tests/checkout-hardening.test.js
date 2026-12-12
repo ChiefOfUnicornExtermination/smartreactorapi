@@ -141,3 +141,65 @@ test('webhook payment_intent.succeeded creates the order', async () => {
   assert.equal(res.status, 200);
   assert(conn.calls.includes('INSERT INTO orders'));
 });
+
+
+test('createOrderForPayment copies EasyPost ids from the selected shipping option', async () => {
+  const conn = orderConn({ quote: { ...baseQuote, shipping_option_id: 'so_1' }, items: [{ product_id: 1, quantity: 1 }] });
+  const origQuery = conn.query;
+  let insertParams;
+  conn.query = async (sql, params) => {
+    if (sql.includes('FROM shipping_options')) {
+      return [{ carrier_code: 'USPS', easypost_rate_id: 'rate_1', easypost_shipment_id: 'shp_1' }];
+    }
+    if (sql.includes('INSERT INTO orders')) insertParams = params;
+    return origQuery(sql, params);
+  };
+  await createOrderForPayment(conn, { checkoutQuoteId: 'cq_1', paymentIntent: intent, customer });
+  assert.deepEqual(insertParams.slice(-3), ['USPS', 'rate_1', 'shp_1']);
+});
+
+async function withStoreOrders(queryFn, run) {
+  const jwt = require('jsonwebtoken');
+  const { JWT_SECRET } = require('../middleware/auth');
+  const store = require('../routes/store');
+  const app = express();
+  app.locals.db = { getConnection: async () => ({ query: queryFn, release() {} }) };
+  app.use('/store', store);
+  const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+  try {
+    await run(`http://127.0.0.1:${server.address().port}/store`, { Authorization: `Bearer ${jwt.sign({ user_id: 7 }, JWT_SECRET)}` });
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
+const orderRow = (productId, quantity) => ({
+  order_id: 'ABCD1234', status: 'pending', created_at: '2026-01-01', customer_name: 'A',
+  shipping_address: 'Street', shipping_city: 'City', shipping_postalcode: '1', shipping_country: 'FR',
+  carrier_code: 'USPS', tracking_code: null, tracking_url: null, product_id: productId, quantity
+});
+
+test('GET /store/orders/:id returns only the caller\'s order, grouped by lines', async () => {
+  let params;
+  await withStoreOrders(async (sql, p) => { params = p; return [orderRow(1, 2), orderRow(2, 1)]; }, async (url, headers) => {
+    const res = await fetch(`${url}/orders/ABCD1234`, { headers });
+    const { order } = await res.json();
+    assert.equal(res.status, 200);
+    assert.deepEqual(params, ['ABCD1234', 7]);
+    assert.equal(order.items.length, 2);
+    assert.equal(order.shipping.carrier_code, 'USPS');
+  });
+});
+
+test('GET /store/orders/:id is 404 for another user\'s or unknown order', async () => {
+  await withStoreOrders(async () => [], async (url, headers) => {
+    assert.equal((await fetch(`${url}/orders/NOPE`, { headers })).status, 404);
+  });
+});
+
+test('GET /store/orders lists the caller\'s orders grouped by order_id', async () => {
+  await withStoreOrders(async () => [orderRow(1, 1), orderRow(2, 1), { ...orderRow(1, 1), order_id: 'ZZZZ0000' }], async (url, headers) => {
+    const { orders } = await (await fetch(`${url}/orders`, { headers })).json();
+    assert.deepEqual(orders.map(o => o.items.length), [2, 1]);
+  });
+});

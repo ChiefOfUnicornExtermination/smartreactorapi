@@ -221,11 +221,12 @@ router.post('/shipping-quotes', authMiddleware, async (req, res) => {
       await conn.query(
         `INSERT INTO shipping_options 
          (id, shipping_quote_id, carrier_code, service_code, label, shipping_minor, 
-          estimated_delivery_min_days, estimated_delivery_max_days, easypost_rate_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          estimated_delivery_min_days, estimated_delivery_max_days, easypost_rate_id, easypost_shipment_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           option.id, quoteId, option.carrier_code, option.service_code, option.label, option.shipping_minor,
-          option.estimated_delivery_min_days, option.estimated_delivery_max_days, option.easypost_rate_id
+          option.estimated_delivery_min_days, option.estimated_delivery_max_days, option.easypost_rate_id,
+          shippingResult.shipment_id || null
         ]
       );
       responseOptions.push({
@@ -522,7 +523,7 @@ router.post('/orders', authMiddleware, async (req, res) => {
     }
 
     // Verify payment succeeded and amount matches
-    if (paymentIntent.status !== 'succeeded' && paymentIntent.status !== 'processing') {
+    if (paymentIntent.status !== 'succeeded') {
       return res.status(400).json({
         error: 'Payment has not been completed',
         code: 'payment_not_succeeded'
@@ -581,9 +582,73 @@ router.post('/orders', authMiddleware, async (req, res) => {
     return res.status(201).json({
       status: 'success',
       order_id: result.orderId
-    });  } catch (err) {
+    });
+  } catch (err) {
     console.error('[STORE_ORDERS] Error:', err.message);
     return res.status(500).json({ error: 'Unable to create order' });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+function presentOrder(rows) {
+  const first = rows[0];
+  return {
+    order_id: first.order_id,
+    status: first.status,
+    created_at: first.created_at,
+    customer_name: first.customer_name,
+    shipping: {
+      address: first.shipping_address,
+      city: first.shipping_city,
+      postal_code: first.shipping_postalcode,
+      country: first.shipping_country,
+      carrier_code: first.carrier_code || null,
+      tracking_code: first.tracking_code || null,
+      tracking_url: first.tracking_url || null
+    },
+    items: rows.map(row => ({ product_id: row.product_id, quantity: row.quantity }))
+  };
+}
+
+const ORDER_COLUMNS = `order_id, status, created_at, customer_name, shipping_address, shipping_city,
+  shipping_postalcode, shipping_country, carrier_code, tracking_code, tracking_url, product_id, quantity`;
+
+router.get('/orders', authMiddleware, async (req, res) => {
+  let conn;
+  try {
+    conn = await req.app.locals.db.getConnection();
+    const rows = await conn.query(
+      `SELECT ${ORDER_COLUMNS} FROM orders WHERE customer_id = ? ORDER BY created_at DESC, id`,
+      [req.user.user_id]
+    );
+    const grouped = new Map();
+    for (const row of rows) {
+      if (!grouped.has(row.order_id)) grouped.set(row.order_id, []);
+      grouped.get(row.order_id).push(row);
+    }
+    return res.json({ orders: [...grouped.values()].map(presentOrder) });
+  } catch (err) {
+    console.error('[STORE_ORDERS_LIST] Error:', err.message);
+    return res.status(500).json({ error: 'Unable to load orders' });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+router.get('/orders/:order_id', authMiddleware, async (req, res) => {
+  let conn;
+  try {
+    conn = await req.app.locals.db.getConnection();
+    const rows = await conn.query(
+      `SELECT ${ORDER_COLUMNS} FROM orders WHERE order_id = ? AND customer_id = ? ORDER BY id`,
+      [req.params.order_id, req.user.user_id]
+    );
+    if (!rows.length) return res.status(404).json({ error: 'Order not found' });
+    return res.json({ order: presentOrder(rows) });
+  } catch (err) {
+    console.error('[STORE_ORDER_GET] Error:', err.message);
+    return res.status(500).json({ error: 'Unable to load order' });
   } finally {
     if (conn) conn.release();
   }
