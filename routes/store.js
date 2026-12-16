@@ -552,7 +552,7 @@ router.post('/orders', authMiddleware, async (req, res) => {
     );
 
     if (existingOrders.length) {
-      return res.status(409).json({
+      return res.status(200).json({
         status: 'success',
         order_id: existingOrders[0].order_id,
         message: 'Order already created for this payment'
@@ -570,7 +570,7 @@ router.post('/orders', authMiddleware, async (req, res) => {
     }
 
     if (!result.created) {
-      return res.status(409).json({
+      return res.status(200).json({
         status: 'success',
         order_id: result.orderId,
         message: 'Order already created for this payment'
