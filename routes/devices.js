@@ -159,10 +159,30 @@ async function mqttCommand(req, res, topic, payload, type, expectedVal) {
   });
 }
 
-router.post('/:deviceId/light/on',   authMiddleware, (req, res) => mqttCommand(req, res, `${req.params.deviceId}/light/command`, 'on',   'light', 'on'));
-router.post('/:deviceId/light/off',  authMiddleware, (req, res) => mqttCommand(req, res, `${req.params.deviceId}/light/command`, 'off',  'light', 'off'));
-router.post('/:deviceId/motor/run',  authMiddleware, (req, res) => mqttCommand(req, res, `${req.params.deviceId}/motor/command`, 'run',  'motor', 'running'));
-router.post('/:deviceId/motor/stop', authMiddleware, (req, res) => mqttCommand(req, res, `${req.params.deviceId}/motor/command`, 'stop', 'motor', 'stopped'));
+function lightCommand(req, res, state) {
+  if (state !== 'on' && state !== 'off') {
+    return res.status(400).json({ error: 'state must be "on" or "off"' });
+  }
+  return mqttCommand(req, res, `${req.params.deviceId}/light/command`, state, 'light', state);
+}
+
+function motorCommand(req, res, state) {
+  if (state !== 'run' && state !== 'stop') {
+    return res.status(400).json({ error: 'state must be "run" or "stop"' });
+  }
+  return mqttCommand(req, res, `${req.params.deviceId}/motor/command`, state, 'motor', state === 'run' ? 'running' : 'stopped');
+}
+
+// POST /devices/:deviceId/light  { "state": "on" | "off" }
+router.post('/:deviceId/light', authMiddleware, (req, res) => lightCommand(req, res, (req.body || {}).state));
+// POST /devices/:deviceId/motor  { "state": "run" | "stop" }
+router.post('/:deviceId/motor', authMiddleware, (req, res) => motorCommand(req, res, (req.body || {}).state));
+
+// Deprecated aliases kept so older clients keep working; use the endpoints above.
+router.post('/:deviceId/light/on',   authMiddleware, (req, res) => lightCommand(req, res, 'on'));
+router.post('/:deviceId/light/off',  authMiddleware, (req, res) => lightCommand(req, res, 'off'));
+router.post('/:deviceId/motor/run',  authMiddleware, (req, res) => motorCommand(req, res, 'run'));
+router.post('/:deviceId/motor/stop', authMiddleware, (req, res) => motorCommand(req, res, 'stop'));
 
 router.post('/:deviceId/rgb', authMiddleware, (req, res) => {
   const { deviceId } = req.params;
@@ -174,26 +194,34 @@ router.post('/:deviceId/rgb', authMiddleware, (req, res) => {
 const WAVE_COLORS = new Set(['red', 'green', 'blue', 'white', 'yellow', 'cyan', 'purple']);
 const MAX_WAVE_DURATION_SECONDS = 3600;
 
-// POST /devices/:deviceId/wave
-// Starts the RGB light and motor together. The device itself enforces the timeout
-// so an API restart or temporary network interruption cannot leave it running.
+// POST /devices/:deviceId/wave  { speed: 0-100, color?, brightness?, durationSeconds? }
+// speed 0 stops the wave; 1-100 starts the RGB light and motor together. The device
+// itself enforces the timeout so an API restart or temporary network interruption
+// cannot leave it running.
 router.post('/:deviceId/wave', authMiddleware, async (req, res) => {
+  const body = req.body || {};
+  // motorSpeed is the legacy name for speed
+  const speed = body.speed !== undefined ? body.speed : (body.motorSpeed !== undefined ? body.motorSpeed : 100);
+  if (!Number.isInteger(speed) || speed < 0 || speed > 100) {
+    return res.status(400).json({ error: 'speed must be an integer from 0 to 100' });
+  }
+  if (speed === 0) return stopWave(req, res);
+  return startWave(req, res, speed);
+});
+
+async function startWave(req, res, motorSpeed) {
   const { deviceId } = req.params;
   const {
     color = 'white',
     brightness = 200,
-    motorSpeed = 100,
     durationSeconds = 0
-  } = req.body;
+  } = req.body || {};
 
   if (typeof color !== 'string' || !WAVE_COLORS.has(color.toLowerCase())) {
     return res.status(400).json({ error: `color must be one of: ${[...WAVE_COLORS].join(', ')}` });
   }
   if (!Number.isInteger(brightness) || brightness < 0 || brightness > 255) {
     return res.status(400).json({ error: 'brightness must be an integer from 0 to 255' });
-  }
-  if (!Number.isInteger(motorSpeed) || motorSpeed < 1 || motorSpeed > 100) {
-    return res.status(400).json({ error: 'motorSpeed must be an integer from 1 to 100' });
   }
   if (!Number.isInteger(durationSeconds) || durationSeconds < 0 || durationSeconds > MAX_WAVE_DURATION_SECONDS) {
     return res.status(400).json({ error: `durationSeconds must be an integer from 0 to ${MAX_WAVE_DURATION_SECONDS}` });
@@ -221,15 +249,15 @@ router.post('/:deviceId/wave', authMiddleware, async (req, res) => {
       device_id: deviceId,
       color: color.toLowerCase(),
       brightness,
+      speed: motorSpeed,
       motorSpeed,
       durationSeconds,
       timed: durationSeconds > 0
     });
   });
-});
+}
 
-// POST /devices/:deviceId/wave/stop
-router.post('/:deviceId/wave/stop', authMiddleware, async (req, res) => {
+async function stopWave(req, res) {
   const { deviceId } = req.params;
   const device = await requireOwnedDevice(req, res);
   if (!device) return;
@@ -240,9 +268,12 @@ router.post('/:deviceId/wave/stop', authMiddleware, async (req, res) => {
   }
   mqttClient.publish(`${deviceId}/wave/command`, 'stop', (err) => {
     if (err) return res.status(500).json({ error: 'Failed to publish wave stop command' });
-    res.json({ status: 'ok', device_id: deviceId, motor: 'stopped', rgb: 'off' });
+    res.json({ status: 'ok', device_id: deviceId, speed: 0, motor: 'stopped', rgb: 'off' });
   });
-});
+}
+
+// Deprecated alias for POST /wave with { speed: 0 }
+router.post('/:deviceId/wave/stop', authMiddleware, stopWave);
 
 router.get('/:deviceId/light/status', authMiddleware, async (req, res) => {
   const device = await requireOwnedDevice(req, res);
