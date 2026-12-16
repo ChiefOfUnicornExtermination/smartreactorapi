@@ -415,7 +415,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
         return res.json({
           clientSecret: existingIntent.client_secret,
           intentId: existingIntent.id,
-          currency: quote.currency.toLowerCase(),
+          currency: quote.currency.toUpperCase(),
           amount_minor: quote.total_minor
         });
       } catch (err) {
@@ -450,7 +450,7 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
       return res.json({
         clientSecret: paymentIntent.client_secret,
         intentId: paymentIntent.id,
-        currency: quote.currency.toLowerCase(),
+        currency: quote.currency.toUpperCase(),
         amount_minor: quote.total_minor
       });
     } catch (err) {
