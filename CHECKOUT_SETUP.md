@@ -5,6 +5,8 @@ Run in order against the `smartdevice` database:
 1. `SHOPPING_SYSTEM_MIGRATION_MARIADB.sql` – shipping/checkout quote tables (column types read from `users.id`/`products.id`; includes EasyPost columns).
 2. `ORDERS_MIGRATION_MARIADB.sql` – `orders` table (one row per product; rows of an order share `order_id`; `payment` = Stripe payment intent id; unique on `(payment, product_id)` for idempotency).
 
+3. `STOCK_MIGRATION_MARIADB.sql` – makes `products.stock_quantity` `INT NOT NULL DEFAULT 0` with a non-negative CHECK (NULLs become 0). **It cannot know your real counts**: after running it, set them, e.g. `UPDATE products SET stock_quantity = 1000 WHERE id IN (1, 2);` (snippet and a sold-quantity cross-check query are in the file). A product with stock < 1 is reported `in_stock: false` and cannot be quoted or paid for. Alternatively use `PUT /store/admin/stock/:product_id` (needs `ADMIN_USER_IDS`).
+
 `SHOPPING_SYSTEM_MIGRATION.sql` and `EASYPOST_INTEGRATION.sql` are deprecated.
 
 ## Cloud Run environment variables

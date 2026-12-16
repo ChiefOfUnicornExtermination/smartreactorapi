@@ -77,9 +77,44 @@ async function getProducts(conn, language, country, productId) {
       images: productImages,
       is_new: row.is_new,
       featured_order: row.featured_order,
-      stock_quantity: row.stock_quantity
+      ...stockFields(row.stock_quantity)
     };
   });
 }
 
-module.exports = { getProducts, requestCountry, requestLanguage };
+// NULL, negative or non-numeric stock counts as 0 (unavailable).
+function normalizeStock(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+function stockFields(value) {
+  const stock = normalizeStock(value);
+  return { stock_quantity: stock, stock, in_stock: stock >= 1, available: stock >= 1 };
+}
+
+// Returns null if the cart is fully in stock, else the first offending line.
+function findStockShortage(items, byId) {
+  for (const item of items) {
+    const product = byId.get(item.product_id);
+    const available = product ? normalizeStock(product.stock_quantity) : 0;
+    if (item.quantity > available) return { product_id: item.product_id, available };
+  }
+  return null;
+}
+
+function stockError(shortage) {
+  return {
+    error: shortage.available < 1
+      ? `Product ${shortage.product_id} is out of stock`
+      : `Only ${shortage.available} of product ${shortage.product_id} available`,
+    code: 'stock_unavailable',
+    product_id: shortage.product_id,
+    available: shortage.available
+  };
+}
+
+module.exports = {
+  getProducts, requestCountry, requestLanguage,
+  normalizeStock, stockFields, findStockShortage, stockError
+};

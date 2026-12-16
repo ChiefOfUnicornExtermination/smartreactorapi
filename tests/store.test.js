@@ -119,6 +119,30 @@ test('quote rejects mixed currencies, invalid items, and insufficient stock', as
   });
 });
 
+test('product list exposes stock, in_stock and available; stock < 1 or NULL is unavailable', async () => {
+  await withStore([row({ stock_quantity: 3 }), row({ id: 2, stock_quantity: 0 }), row({ id: 3, stock_quantity: null })], async url => {
+    const { products } = await (await fetch(`${url}/products?country=FR`)).json();
+    assert.deepEqual(products.map(p => [p.stock, p.stock_quantity, p.in_stock, p.available]),
+      [[3, 3, true, true], [0, 0, false, false], [0, 0, false, false]]);
+  });
+});
+
+test('quote returns stock_unavailable code for out-of-stock and over-quantity items', async () => {
+  await withStore([row({ stock_quantity: 2 }), row({ id: 2, stock_quantity: 0 })], async url => {
+    for (const [items, available] of [[[{ product_id: 1, quantity: 3 }], 2], [[{ product_id: 2, quantity: 1 }], 0]]) {
+      const response = await fetch(`${url}/quote`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ country: 'FR', items })
+      });
+      const body = await response.json();
+      assert.equal(response.status, 400);
+      assert.equal(body.code, 'stock_unavailable');
+      assert.equal(body.available, available);
+    }
+  });
+});
+
 test('payment and orders remain disabled and invalid country is rejected', async () => {
   await withStore([], async url => {
     for (const endpoint of ['payment-intent', 'orders']) {

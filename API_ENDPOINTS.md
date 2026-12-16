@@ -338,10 +338,18 @@ Example: `GET /store/products?lang=fr&country=FR`
       { "id": 1, "image_url": "https://example.com/front.jpg", "sort_order": 0 },
       { "id": 2, "image_url": "https://example.com/back.jpg", "sort_order": 1 }
     ],
-    "is_new": false, "featured_order": 1, "stock_quantity": 50
+    "is_new": false, "featured_order": 1,
+    "stock_quantity": 50, "stock": 50, "in_stock": true, "available": true
   }]
 }
 ```
+
+**Stock fields (use these to enable/disable purchase buttons):**
+`in_stock` / `available` (identical booleans; `false` when on-hand quantity < 1,
+NULL or negative counts as 0) and `stock_quantity` / `stock` (identical
+non-negative integers, the on-hand count; cap the quantity selector at it).
+Stock decreases only when a payment succeeds and an order is created (once per
+payment), and is restored if the payment fails.
 
 ### GET /store/products/:product_id
 
@@ -365,7 +373,9 @@ country or cart changes.
 }
 ```
 Missing prices, insufficient stock, duplicate products, and mixed currencies
-are rejected. Prices and stock can change after the quote.
+are rejected. Insufficient/zero stock returns 400
+`{ "error", "code": "stock_unavailable", "product_id", "available" }`.
+Prices and stock can change after the quote.
 
 ### POST /store/shipping-quotes
 
@@ -490,9 +500,7 @@ The amount and currency are verified against the checkout quote server-side.
 
 **Error responses:**
 - 400: Quote expired (code: `quote_expired`)
-- 403: Not authorized
-- 404: Quote not found
-- 500: Stripe API error
+- 409: Stock no longer available (code: `stock_unavailable`, with `product_id` and `available`); stock is re-checked before payment, and is decremented atomically when the order is created
 - 503: Stripe not configured
 
 ### POST /store/orders
@@ -545,6 +553,16 @@ If the same payment intent is submitted again, the existing order is returned
 - 503: Stripe not configured
 
 ---
+
+### Admin stock (requires `ADMIN_USER_IDS`)
+
+Auth required, and the JWT `user_id` must be listed in the `ADMIN_USER_IDS`
+environment variable (comma-separated); otherwise 403 `admin_required`.
+
+- `GET /store/admin/stock` → `{ "products": [{ "id", "name", "stock_quantity", "in_stock" }] }`
+- `PUT /store/admin/stock/:product_id` with `{ "stock_quantity": 1000 }` (set) or
+  `{ "delta": -5 }` (atomic adjust; 400 `negative_stock` if it would go below 0)
+  → `{ "product": { "id", "stock_quantity", "in_stock" } }`
 
 ## Catalog
 
