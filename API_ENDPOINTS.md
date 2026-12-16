@@ -205,45 +205,34 @@ Response: {
 }
 ```
 
-### POST /devices/:deviceId/light/on
-Turn light on (auth required)
+### POST /devices/:deviceId/light
+Turn light on or off (auth required). `state` must be `"on"` or `"off"`, otherwise `400`.
 ```
 Headers: Authorization: Bearer <token>
+Body: { "state": "on" }
 Response: {
-  "success": true,
-  "state": "on"
+  "status": "ok",
+  "device_id": "...",
+  "light": "on"
 }
 ```
 
-### POST /devices/:deviceId/light/off
-Turn light off (auth required)
+### POST /devices/:deviceId/motor
+Run or stop the motor (auth required). `state` must be `"run"` or `"stop"`, otherwise `400`.
 ```
 Headers: Authorization: Bearer <token>
+Body: { "state": "run" }
 Response: {
-  "success": true,
-  "state": "off"
+  "status": "ok",
+  "device_id": "...",
+  "motor": "running"
 }
 ```
 
-### POST /devices/:deviceId/motor/run
-Run motor (auth required)
-```
-Headers: Authorization: Bearer <token>
-Response: {
-  "success": true,
-  "state": "running"
-}
-```
-
-### POST /devices/:deviceId/motor/stop
-Stop motor (auth required)
-```
-Headers: Authorization: Bearer <token>
-Response: {
-  "success": true,
-  "state": "stopped"
-}
-```
+### Deprecated aliases
+These still work and share the handlers above, but new clients should not use them:
+`POST /devices/:deviceId/light/on`, `/light/off`, `/motor/run`, `/motor/stop`, `/wave/stop`
+(`/wave/stop` is equivalent to `POST /wave` with `{"speed": 0}`).
 
 ### POST /devices/:deviceId/rgb
 Set RGB color (auth required)
@@ -259,32 +248,25 @@ Response: {
 ```
 
 ### POST /devices/:deviceId/wave
-Start wave animation (auth required)
+Start or stop the wave animation (auth required)
 ```
 Headers: Authorization: Bearer <token>
 Body: {
+  "speed": 100,
   "color": "white",
   "brightness": 200,
-  "motorSpeed": 100,
   "durationSeconds": 0
 }
 Response: {
   "status": "ok",
-  "motorSpeed": 100
+  "speed": 100
 }
 ```
-`motorSpeed` is an integer 1-100. The motor cannot turn the mechanism at low power, so the API sends
-the device a value scaled onto 81-100 (1 -> 81, 50 -> 90, 100 -> 100). Responses always use the 1-100 scale.
-
-### POST /devices/:deviceId/wave/stop
-Stop wave animation (auth required)
-```
-Headers: Authorization: Bearer <token>
-Response: {
-  "success": true,
-  "animation": "stopped"
-}
-```
+`speed` is an integer 0-100 (default 100); `0` stops the wave (response: `{"status":"ok","speed":0,"motor":"stopped","rgb":"off"}`),
+other values or non-integers return `400`. `color`, `brightness` and `durationSeconds` are optional and ignored when `speed` is 0.
+The old `motorSpeed` field is still accepted as an alias for `speed` (deprecated).
+The motor cannot turn the mechanism at low power, so for speed 1-100 the API sends the device a value scaled onto 81-100
+(1 -> 81, 50 -> 90, 100 -> 100). Responses always use the 1-100 scale.
 
 ### GET /devices/:deviceId/light/status
 Get light status (auth required)

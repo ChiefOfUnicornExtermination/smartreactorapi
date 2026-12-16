@@ -137,7 +137,7 @@ If the device does not belong to the logged-in user, the API returns `404`:
 }
 ```
 
-## 5. Start a Timed Wave
+## 5. Start or Stop a Wave
 
 ```http
 POST /devices/{deviceId}/wave
@@ -150,19 +150,19 @@ Request:
 {
   "color": "purple",
   "brightness": 200,
-  "motorSpeed": 80,
+  "speed": 80,
   "durationSeconds": 10
 }
 ```
 
-All fields are optional. Defaults are `white`, `200`, `100`, and `0`.
+All fields are optional. Defaults are `white`, `200`, `100`, and `0`. `speed: 0` stops the wave\n(the other fields are then ignored). The legacy `motorSpeed` name is still accepted as a deprecated alias for `speed`.
 `durationSeconds: 0` means run until another command or a stop request.
 
 | Field | Valid values |
 |---|---|
 | `color` | `red`, `green`, `blue`, `white`, `yellow`, `cyan`, `purple` |
 | `brightness` | Integer from `0` to `255` |
-| `motorSpeed` | Integer from `1` to `100` |
+| `speed` | Integer from `0` to `100` (`0` stops the wave) |
 | `durationSeconds` | Integer from `0` to `3600` |
 
 Success response (`200`):
@@ -173,7 +173,7 @@ Success response (`200`):
   "device_id": "device-AA:BB:CC:DD:EE:FF",
   "color": "purple",
   "brightness": 200,
-  "motorSpeed": 80,
+  "speed": 80,
   "durationSeconds": 10,
   "timed": true
 }
@@ -212,7 +212,7 @@ All individual controls require the same bearer token and device ownership.
 | `POST` | `/devices/{deviceId}/motor/stop` | None | `motor: "stopped"` |
 | `POST` | `/devices/{deviceId}/rgb` | `{"color":"red"}` | `rgb: "red"` |
 
-Each successful individual command has this general shape:
+An invalid `state` returns `400`. The old `/light/on`, `/light/off`, `/motor/run` and `/motor/stop` routes are deprecated\naliases and still work.\n\nEach successful individual command has this general shape:
 
 ```json
 {
