@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const { authMiddleware } = require('../middleware/auth');
 
 const { userSpeedToDeviceSpeed } = require('../services/motor-speed');
-const { getStatus } = require('../deviceStatus');
+const { getStatus } = require('../services/deviceStatus');
 
 const router = express.Router();
 
