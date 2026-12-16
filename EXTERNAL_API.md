@@ -105,8 +105,19 @@ Success response (`200`):
 ```
 
 `online`, `light`, `motor`, `rgb`, and `last_seen` are the most recently
-reported device state. They can be `false`, `unknown`, `off`, or `null` before
-the device first connects.
+reported device state. `light`/`motor` can be `unknown` and `rgb` `off` before
+the device first reports.
+
+`online` is tri-state:
+
+- `true` – the device published `online` (and no later `offline`), or any
+  message from the device was received within `DEVICE_ONLINE_TIMEOUT_SECONDS`
+  (default 120).
+- `false` – the device was heard from before but not recently, or it published `offline`.
+- `null` – **unknown**: the API has received nothing from this device since it
+  started. `last_seen` is also `null`. Do not display this as "offline".
+
+Commands sent by the API never count as proof that a device is online.
 
 ## 4. Read One Device's State
 

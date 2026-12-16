@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const { authMiddleware } = require('../middleware/auth');
 
 const { userSpeedToDeviceSpeed } = require('../services/motor-speed');
+const { getStatus } = require('../deviceStatus');
 
 const router = express.Router();
 
@@ -84,11 +85,10 @@ router.get('/mine', authMiddleware, async (req, res) => {
         name: d.name,
         type: d.type,
         created_at: d.created_at,
-        online: state.online === true,
+        ...getStatus(state),
         light: state.light || 'unknown',
         motor: state.motor || 'unknown',
-        rgb: state.rgb || 'off',
-        last_seen: state.lastSeen || null
+        rgb: state.rgb || 'off'
       };
     });
     res.json({ devices: result });
@@ -136,11 +136,10 @@ router.get('/:deviceId/status', authMiddleware, async (req, res) => {
   res.json({
     device_id: device.id,
     device_name: device.name,
-    online: state.online === true,
+    ...getStatus(state),
     light: state.light || 'unknown',
     motor: state.motor || 'unknown',
-    rgb: state.rgb || 'off',
-    last_seen: state.lastSeen || null
+    rgb: state.rgb || 'off'
   });
 });
 
