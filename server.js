@@ -178,7 +178,7 @@ const MQTT_PORT = process.env.MQTT_PORT || 1883;
 const MQTT_CLIENT_ID = 'rest-bridge-' + Math.random().toString(16).substr(2, 8);
 
 const deviceState = {};
-const { recordActivity } = require('./deviceStatus');
+const { recordActivity } = require('./services/deviceStatus');
 const pendingStatusWaiters = new Map();
 
 function waitForStatus(deviceId, type, expectedValue, timeoutMs = 5000) {

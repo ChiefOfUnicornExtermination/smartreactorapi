@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { recordActivity, getStatus } = require('../deviceStatus');
+const { recordActivity, getStatus } = require('../services/deviceStatus');
 
 const W = 120000;
 const T0 = 1_000_000;
