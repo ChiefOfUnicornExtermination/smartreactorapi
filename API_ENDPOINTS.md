@@ -191,7 +191,7 @@ Response: {
 ```
 
 ### GET /devices/:deviceId/status
-Get device status (auth required)
+Get device status (auth required). `online` is `true`, `false`, or `null` (unknown: nothing received from the device since API start; `last_seen` is then `null` too). See EXTERNAL_API.md; window set by `DEVICE_ONLINE_TIMEOUT_SECONDS` (default 120).
 ```
 Headers: Authorization: Bearer <token>
 Response: {

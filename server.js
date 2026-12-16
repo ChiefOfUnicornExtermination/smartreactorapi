@@ -178,6 +178,7 @@ const MQTT_PORT = process.env.MQTT_PORT || 1883;
 const MQTT_CLIENT_ID = 'rest-bridge-' + Math.random().toString(16).substr(2, 8);
 
 const deviceState = {};
+const { recordActivity } = require('./deviceStatus');
 const pendingStatusWaiters = new Map();
 
 function waitForStatus(deviceId, type, expectedValue, timeoutMs = 5000) {
@@ -213,24 +214,26 @@ mqttClient.on('connect', () => {
   mqttClient.subscribe('device-+/motor/status');
   mqttClient.subscribe('device-+/rgb/status');
   mqttClient.subscribe('device-+/online');
+  // Catch-all so any device message counts as a sign of life
+  mqttClient.subscribe('device-+/#');
 });
 
-mqttClient.on('message', async (topic, message) => {
+mqttClient.on('message', async (topic, message, packet) => {
   const payload = message.toString();
   const parts = topic.split('/');
   const deviceId = parts[0];
   if (!deviceState[deviceId]) deviceState[deviceId] = {};
 
-  if (parts.length === 2 && parts[1] === 'online') {
-    deviceState[deviceId].online = (payload === 'online');
-    if (payload === 'online') deviceState[deviceId].lastSeen = new Date().toISOString();
-    return;
+  if (process.env.LOG_LEVEL === 'debug' || process.env.DEBUG_MQTT === '1') {
+    console.debug(`[MQTT] ${deviceId} topic=${topic} retain=${!!(packet && packet.retain)} payload=${JSON.stringify(payload.slice(0, 200))}`);
   }
-  if (parts.length !== 3) return;
+
+  if (!recordActivity(deviceState[deviceId], parts, payload, { retained: !!(packet && packet.retain) })) return;
+  if (parts.length === 2 && parts[1] === 'online') return;
+  if (parts.length !== 3 || parts[2] !== 'status') return;
 
   const type = parts[1];
   deviceState[deviceId][type] = payload;
-  deviceState[deviceId].lastSeen = new Date().toISOString();
 
   const key = `${deviceId}:${type}`;
   const waiters = pendingStatusWaiters.get(key) || [];
