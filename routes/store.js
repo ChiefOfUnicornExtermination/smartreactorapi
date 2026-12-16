@@ -1,6 +1,6 @@
 const express = require('express');
 const { authMiddleware } = require('../middleware/auth');
-const { getProducts, requestCountry, requestLanguage } = require('../services/store-products');
+const { getProducts, requestCountry, requestLanguage, findStockShortage, stockError } = require('../services/store-products');
 const {
   generateQuoteId,
   validateShippingAddress,
@@ -68,9 +68,8 @@ router.post('/quote', authMiddleware, async (req, res) => {
       if (!product || product.amount_minor === null) {
         return res.status(400).json({ error: `No price available for product ${item.product_id}` });
       }
-      if (item.quantity > product.stock_quantity) {
-        return res.status(400).json({ error: `Insufficient stock for product ${item.product_id}` });
-      }
+      const shortage = findStockShortage([item], byId);
+      if (shortage) return res.status(400).json(stockError(shortage));
       if (currency && currency !== product.currency) {
         return res.status(400).json({ error: 'Products resolve to different currencies for this country' });
       }
@@ -140,12 +139,8 @@ router.post('/shipping-quotes', authMiddleware, async (req, res) => {
           code: 'product_pricing_error'
         });
       }
-      if (item.quantity > product.stock_quantity) {
-        return res.status(400).json({
-          error: `Insufficient stock for product ${item.product_id}`,
-          code: 'stock_unavailable'
-        });
-      }
+      const shortage = findStockShortage([item], byId);
+      if (shortage) return res.status(400).json(stockError(shortage));
       if (currency && currency !== product.currency) {
         return res.status(400).json({
           error: 'Products resolve to different currencies for this country',
@@ -409,6 +404,18 @@ router.post('/payment-intent', authMiddleware, async (req, res) => {
     if (quote.status === 'completed') {
       return res.status(409).json({ error: 'Checkout quote has already been completed', code: 'quote_completed' });
     }
+    // Re-check stock right before taking payment; the order step still decrements atomically.
+    const stockRows = await conn.query(
+      `SELECT i.product_id, i.quantity, p.stock_quantity
+       FROM checkout_quotes_items i LEFT JOIN products p ON p.id = i.product_id
+       WHERE i.checkout_quote_id = ?`,
+      [checkout_quote_id]
+    );
+    const stockById = new Map(stockRows.map(r => [r.product_id, r]));
+    const shortage = findStockShortage(
+      stockRows.map(r => ({ product_id: r.product_id, quantity: r.quantity })), stockById);
+    if (shortage) return res.status(409).json(stockError(shortage));
+
     if (quote.payment_intent_id) {
       try {
         const existingIntent = await stripe.paymentIntents.retrieve(quote.payment_intent_id);
